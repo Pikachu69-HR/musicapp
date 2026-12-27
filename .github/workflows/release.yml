@@ -11,10 +11,9 @@
 #
 # OPTIONAL SIGNED RELEASE BUILD:
 #   By default, if no release signing secrets are set, this workflow decodes
-#   debug.keystore.base64 and builds an installable debug-signed APK so it
-#   always succeeds out of the box.
-#   To produce a Play-Store-ready signed release APK instead, add these
-#   Repository Secrets in GitHub (Settings -> Secrets and variables -> Actions):
+#   debug.keystore.base64 (or generates a fresh debug keystore if missing) and
+#   builds an installable debug-signed APK so it always succeeds out of the box.
+#   To produce a signed release APK instead (must use key alias "upload"), add:
 #     - RELEASE_KEYSTORE_BASE64 : base64-encoded upload keystore (.jks)
 #     - STORE_PASSWORD          : keystore password
 #     - KEY_PASSWORD            : key password
@@ -59,20 +58,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Set up Java 17 (required by Android Gradle Plugin 9.x)
-      - name: Set up JDK 17
+      # 2. Set up JDK 21 (matches the verified build toolchain for AGP 9.1.1 / SDK 37)
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      # 3. Use the preinstalled Android SDK on ubuntu-latest and accept licenses
-      #    (avoids android-actions/setup-android@v3 failing on deprecated 'tools' package)
-      - name: Accept Android SDK licenses
+      # 3. Use the preinstalled Android SDK on ubuntu-latest, accept licenses,
+      #    and pre-install the exact SDK platform & build-tools required by the project.
+      #    (Avoids android-actions/setup-android@v3 failing on deprecated 'tools' package.)
+      - name: Configure Android SDK 37
         run: |
-          SDKMANAGER="$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
           echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
 
       # 4. Set up Gradle with automatic build caching
       - name: Set up Gradle
@@ -96,7 +100,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Building release tag: $TAG"
 
-      # 6. Prepare keystore and build APK (signed release if secrets exist, else debug APK)
+      # 6. Prepare keystore and build APK
       - name: Build Android APK
         id: build
         env:
@@ -104,21 +108,51 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
+
+          # Tuned JVM heap & disabled config-cache for reliable CI builds on 7GB/16GB runners
+          GRADLE_FLAGS=(
+            "--no-daemon"
+            "--no-configuration-cache"
+            "--console=plain"
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+            "-Dorg.gradle.workers.max=2"
+          )
+
+          run_gradle() {
+            ./gradlew "$@" 2>&1 | tee gradle-build.log || {
+              echo ""
+              echo "================ GRADLE ERROR SUMMARY ================"
+              grep -n -C 8 -E "FAILURE:|What went wrong:|Caused by:|> Task .* FAILED" gradle-build.log | tail -n 100 || true
+              echo "======================================================"
+              exit 1
+            }
+          }
 
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Release signing secrets detected — building signed release APK."
-            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode --ignore-garbage > my-upload-key.jks
             export KEYSTORE_PATH="$PWD/my-upload-key.jks"
-            ./gradlew assembleRelease --stacktrace
+            run_gradle assembleRelease "${GRADLE_FLAGS[@]}"
             echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
             echo "build_type=release" >> "$GITHUB_OUTPUT"
           else
-            echo "No release signing secrets set — decoding debug.keystore.base64 for installable APK."
+            echo "No release signing secrets set — preparing debug.keystore for installable APK."
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+              base64 --decode --ignore-garbage debug.keystore.base64 > debug.keystore
             fi
-            ./gradlew assembleDebug --stacktrace
+            if [ ! -s debug.keystore ]; then
+              echo "Generating fallback debug.keystore matching app/build.gradle.kts debugConfig..."
+              keytool -genkeypair -noprompt \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            run_gradle assembleDebug "${GRADLE_FLAGS[@]}"
             echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
             echo "build_type=debug" >> "$GITHUB_OUTPUT"
           fi
@@ -139,19 +173,29 @@ jobs:
           path: ${{ steps.package.outputs.asset_path }}
           retention-days: 30
 
-      # 9. Automatically create a GitHub Release and attach the APK
+      # 9. Write release body safely to a file (avoids YAML/quoting issues with special characters)
+      - name: Prepare release notes
+        env:
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+          BUILD_TYPE: ${{ steps.build.outputs.build_type }}
+        run: |
+          NOTES="${INPUT_NOTES:-Automated MoodClay APK build from GitHub Actions.}"
+          cat > release-notes.md <<EOF
+          ${NOTES}
+
+          **Build Info**
+          - Build type: \`${BUILD_TYPE}\`
+          - Commit: \`${{ github.sha }}\`
+          - Workflow run: #${{ github.run_number }}
+          EOF
+
+      # 10. Automatically create a GitHub Release and attach the APK
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "MoodClay ${{ steps.meta.outputs.tag }}"
-          body: |
-            ${{ github.event.inputs.release_notes || 'Automated MoodClay APK build from GitHub Actions.' }}
-
-            **Build Info**
-            - Build type: `${{ steps.build.outputs.build_type }}`
-            - Commit: `${{ github.sha }}`
-            - Workflow run: #${{ github.run_number }}
+          body_path: release-notes.md
           prerelease: ${{ github.event.inputs.prerelease == 'true' }}
           generate_release_notes: true
           files: ${{ steps.package.outputs.asset_path }}
