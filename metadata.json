@@ -1,0 +1,6 @@
+{
+  "name": "MoodClay",
+  "description": "Claymorphic audio and video player with six swappable skins, real-time mood engine, animated singing characters, and legendary mood-reactive backgrounds.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

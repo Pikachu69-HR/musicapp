@@ -1,0 +1,155 @@
+# =============================================================================
+# MoodClay Android - GitHub Actions Auto-Build & Auto-Release Workflow
+# =============================================================================
+# HOW TO USE:
+#   1. Go to your GitHub repo -> "Actions" tab.
+#   2. Select "Build & Release APK" on the left sidebar.
+#   3. Click "Run workflow", optionally enter a version tag (e.g. v1.0.0)
+#      and release notes, then click the green "Run workflow" button.
+#   4. When finished, a new GitHub Release will be created automatically
+#      with the installable APK attached under the "Releases" tab.
+#
+# OPTIONAL SIGNED RELEASE BUILD:
+#   By default, if no release signing secrets are set, this workflow decodes
+#   debug.keystore.base64 and builds an installable debug-signed APK so it
+#   always succeeds out of the box.
+#   To produce a Play-Store-ready signed release APK instead, add these
+#   Repository Secrets in GitHub (Settings -> Secrets and variables -> Actions):
+#     - RELEASE_KEYSTORE_BASE64 : base64-encoded upload keystore (.jks)
+#     - STORE_PASSWORD          : keystore password
+#     - KEY_PASSWORD            : key password
+# =============================================================================
+
+name: Build & Release APK
+
+on:
+  # Trigger manually from the GitHub Actions tab ("Run workflow")
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Release tag (leave blank for auto tag like v1.0.<run_number>)"
+        required: false
+        default: ""
+      release_notes:
+        description: "Release notes / comment shown on the GitHub Release page"
+        required: false
+        default: "Automated MoodClay APK build from GitHub Actions."
+      prerelease:
+        description: "Mark this release as a pre-release?"
+        type: boolean
+        required: false
+        default: false
+
+  # Optional: uncomment below to also auto-release when pushing a v* git tag
+  # push:
+  #   tags:
+  #     - "v*"
+
+permissions:
+  # Required so the workflow can create tags and publish GitHub Releases
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Check out the repository source code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Set up Java 17 (required by Android Gradle Plugin 9.x)
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 3. Set up the Android SDK environment
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      # 4. Set up Gradle with automatic build caching
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # 5. Prepare release tag & metadata from manual input or run number
+      - name: Determine release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.version_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building release tag: $TAG"
+
+      # 6. Prepare keystore and build APK (signed release if secrets exist, else debug APK)
+      - name: Build Android APK
+        id: build
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Release signing secrets detected — building signed release APK."
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+            ./gradlew assembleRelease --stacktrace
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "build_type=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release signing secrets set — decoding debug.keystore.base64 for installable APK."
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            fi
+            ./gradlew assembleDebug --stacktrace
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_type=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 7. Rename APK cleanly with app name and version tag
+      - name: Package APK asset
+        id: package
+        run: |
+          OUT_APK="MoodClay-${{ steps.meta.outputs.tag }}-${{ steps.build.outputs.build_type }}.apk"
+          cp "${{ steps.build.outputs.apk_path }}" "$OUT_APK"
+          echo "asset_path=$OUT_APK" >> "$GITHUB_OUTPUT"
+
+      # 8. Also upload APK as a downloadable workflow artifact
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoodClay-${{ steps.meta.outputs.tag }}
+          path: ${{ steps.package.outputs.asset_path }}
+          retention-days: 30
+
+      # 9. Automatically create a GitHub Release and attach the APK
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "MoodClay ${{ steps.meta.outputs.tag }}"
+          body: |
+            ${{ github.event.inputs.release_notes || 'Automated MoodClay APK build from GitHub Actions.' }}
+
+            **Build Info**
+            - Build type: `${{ steps.build.outputs.build_type }}`
+            - Commit: `${{ github.sha }}`
+            - Workflow run: #${{ github.run_number }}
+          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: ${{ steps.package.outputs.asset_path }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
