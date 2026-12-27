@@ -66,9 +66,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # 3. Set up the Android SDK environment
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # 3. Use the preinstalled Android SDK on ubuntu-latest and accept licenses
+      #    (avoids android-actions/setup-android@v3 failing on deprecated 'tools' package)
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          echo "Using sdkmanager: $SDKMANAGER"
 
       # 4. Set up Gradle with automatic build caching
       - name: Set up Gradle
