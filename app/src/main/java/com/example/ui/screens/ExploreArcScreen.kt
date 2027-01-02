@@ -35,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,16 +83,27 @@ fun ExploreArcScreen(
     onImportVideo: () -> Unit,
     onOpenUrlDialog: () -> Unit,
     modifier: Modifier = Modifier,
+    mediaPermissionGranted: Boolean = false,
+    isScanningDevice: Boolean = false,
+    onScanDeviceMedia: () -> Unit = {},
 ) {
     val c = Studio.colors
     var filter by remember { mutableStateOf(ExploreMediaFilter.ALL) }
     var menuOpen by remember { mutableStateOf(false) }
+    var autoScannedVideos by remember { mutableStateOf(false) }
 
     val filtered = remember(tracks, filter) {
         when (filter) {
             ExploreMediaFilter.ALL -> tracks
             ExploreMediaFilter.SONGS -> tracks.filter { !it.isVideo }
             ExploreMediaFilter.VIDEOS -> tracks.filter { it.isVideo }
+        }
+    }
+
+    LaunchedEffect(filter, mediaPermissionGranted, filtered.isEmpty(), isScanningDevice) {
+        if (filter == ExploreMediaFilter.VIDEOS && mediaPermissionGranted && filtered.isEmpty() && !isScanningDevice && !autoScannedVideos) {
+            autoScannedVideos = true
+            onScanDeviceMedia()
         }
     }
 
@@ -115,7 +127,7 @@ fun ExploreArcScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(c.bgTop.copy(alpha = 0.55f), Color(0xFFF6F7F9), Color(0xFFFFFFFF)),
+                    listOf(c.bgTop, c.bgMid, c.bgBottom),
                 ),
             ),
     ) {
@@ -158,11 +170,16 @@ fun ExploreArcScreen(
             ExploreMediaFilter.entries.forEach { tab ->
                 val selected = tab == filter
                 val bg by animateColorAsState(
-                    targetValue = if (selected) Color(0xFF16181C) else Color(0xFFECEFF3),
+                    targetValue = when {
+                        selected && tab == ExploreMediaFilter.ALL -> com.example.ui.theme.PastelBento.Peach
+                        selected && tab == ExploreMediaFilter.SONGS -> com.example.ui.theme.PastelBento.Coral
+                        selected && tab == ExploreMediaFilter.VIDEOS -> com.example.ui.theme.PastelBento.Teal
+                        else -> c.surface
+                    },
                     label = "filter_bg",
                 )
                 val fg by animateColorAsState(
-                    targetValue = if (selected) Color.White else Color(0xFF5D636E),
+                    targetValue = if (selected) com.example.ui.theme.PastelBento.EspressoInk else c.inkSecondary,
                     label = "filter_fg",
                 )
                 Box(
@@ -170,21 +187,81 @@ fun ExploreArcScreen(
                         .height(34.dp)
                         .clip(RoundedCornerShape(17.dp))
                         .background(bg)
+                        .border(0.8.dp, if (selected) Color.White.copy(alpha = 0.65f) else c.divider, RoundedCornerShape(17.dp))
                         .clickable { filter = tab }
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
                         color = fg,
                     )
                 }
             }
         }
 
+        // Sleek Phone Media Permission / Rescan Strip
+        val phoneAudio = remember(tracks) { tracks.count { !it.isVideo } }
+        val phoneVideo = remember(tracks) { tracks.count { it.isVideo } }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (mediaPermissionGranted) com.example.ui.theme.PastelBento.Mint.copy(alpha = 0.68f) else com.example.ui.theme.PastelBento.Gold.copy(alpha = 0.68f))
+                .border(
+                    width = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(16.dp),
+                )
+                .clickable(enabled = !isScanningDevice, onClick = onScanDeviceMedia)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("explore_scan_phone_bar"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = when {
+                        isScanningDevice -> "Scanning phone music & videos…"
+                        mediaPermissionGranted -> "$phoneAudio songs · $phoneVideo videos in library"
+                        else -> "Load all music & videos from phone"
+                    },
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = com.example.ui.theme.PastelBento.EspressoInk,
+                )
+                Text(
+                    text = if (mediaPermissionGranted) "Tap to rescan device storage" else "Grant media access to auto-load your collection",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = com.example.ui.theme.PastelBento.UmberText,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(com.example.ui.theme.PastelBento.EspressoInk)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = when {
+                        isScanningDevice -> "Scanning"
+                        mediaPermissionGranted -> "Rescan"
+                        else -> "Allow"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    color = com.example.ui.theme.PastelBento.IvoryCard,
+                )
+            }
+        }
+
+        // Clean Video Tab Empty State: loads ALL phone videos automatically via permission instead of forcing manual import
         if (filtered.isEmpty()) {
-            // Friendly prompt for Videos tab when no local videos are imported yet
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -195,43 +272,77 @@ fun ExploreArcScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(76.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFECEFF3)),
+                        .background(Color.White.copy(alpha = 0.56f))
+                        .border(1.2.dp, Color.White.copy(alpha = 0.85f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Videocam,
                         contentDescription = null,
-                        tint = Color(0xFF16181C),
-                        modifier = Modifier.size(34.dp),
+                        tint = com.example.ui.theme.PastelBento.EspressoInk,
+                        modifier = Modifier.size(36.dp),
                     )
                 }
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = if (filter == ExploreMediaFilter.VIDEOS) "No videos imported yet" else "No tracks found",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color(0xFF141518),
+                    text = when {
+                        isScanningDevice -> "Loading videos from your phone…"
+                        filter == ExploreMediaFilter.VIDEOS && !mediaPermissionGranted -> "Load All Phone Videos"
+                        filter == ExploreMediaFilter.VIDEOS -> "No videos found on phone"
+                        else -> "No tracks found"
+                    },
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = com.example.ui.theme.PastelBento.EspressoInk,
                 )
                 Text(
-                    text = "Add MP4, WebM, or MKV videos from your phone to watch them smoothly inside MoodClay.",
+                    text = if (!mediaPermissionGranted) {
+                        "Allow media access once and every video on your phone loads automatically right here in Explore style."
+                    } else {
+                        "Tap rescan to refresh your phone videos, or pick a specific file."
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF7B818C),
+                    color = com.example.ui.theme.PastelBento.UmberText,
                     modifier = Modifier.padding(top = 6.dp, bottom = 18.dp),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
                         modifier = Modifier
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(21.dp))
-                            .background(Color(0xFF16181C))
-                            .clickable(onClick = onImportVideo)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(com.example.ui.theme.PastelBento.Teal)
+                            .border(1.dp, Color.White.copy(alpha = 0.82f), RoundedCornerShape(22.dp))
+                            .clickable(enabled = !isScanningDevice, onClick = onScanDeviceMedia)
                             .padding(horizontal = 20.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Text("Import Video", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = when {
+                                isScanningDevice -> "Scanning…"
+                                mediaPermissionGranted -> "Rescan Videos"
+                                else -> "Allow & Load Videos"
+                            },
+                            color = com.example.ui.theme.PastelBento.EspressoInk,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
+                    if (mediaPermissionGranted) {
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.White.copy(alpha = 0.45f))
+                                .border(1.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(22.dp))
+                                .clickable(onClick = onImportVideo)
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Pick File",
+                                color = com.example.ui.theme.PastelBento.EspressoInk,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                         }
                     }
                 }
@@ -319,21 +430,15 @@ private fun ArcTrackRow(
         contentAlignment = Alignment.CenterStart,
     ) {
         if (isFocused) {
-            // Elevated white floating capsule card for centered active item (exact reference!)
+            // Clean lag-free iOS 26 translucent glass capsule for centered active item
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(82.dp)
-                    .shadow(
-                        elevation = 16.dp,
-                        shape = RoundedCornerShape(41.dp),
-                        ambientColor = Color(0xFF7B8494).copy(alpha = 0.20f),
-                        spotColor = Color(0xFF7B8494).copy(alpha = 0.22f),
-                    )
                     .clip(RoundedCornerShape(41.dp))
-                    .background(Color.White)
-                    .border(1.dp, Color(0xFFF0F2F5), RoundedCornerShape(41.dp))
-                    .padding(start = 6.dp, end = 16.dp),
+                    .background(Color.White.copy(alpha = 0.72f))
+                    .border(1.2.dp, Color.White.copy(alpha = 0.90f), RoundedCornerShape(41.dp))
+                    .padding(start = 6.dp, end = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -346,12 +451,13 @@ private fun ArcTrackRow(
                     if (track.isVideo) {
                         Box(
                             modifier = Modifier
-                                .size(26.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.65f)),
+                                .background(Color.Black.copy(alpha = 0.58f))
+                                .border(1.dp, Color.White.copy(alpha = 0.75f), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
                         }
                     }
                 }
@@ -359,17 +465,17 @@ private fun ArcTrackRow(
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 16.5.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = Color(0xFF141518),
+                        color = com.example.ui.theme.PastelBento.EspressoInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (track.isVideo) "Video · ${track.artist}" else track.artist,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                        color = Color(0xFF7D838E),
+                        text = if (track.isVideo) "Video · ${track.album}" else track.artist,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = com.example.ui.theme.PastelBento.UmberText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -377,24 +483,27 @@ private fun ArcTrackRow(
                 Box(
                     modifier = Modifier
                         .height(36.dp)
-                        .shadow(4.dp, RoundedCornerShape(18.dp), ambientColor = Color.Black.copy(alpha = 0.12f))
                         .clip(RoundedCornerShape(18.dp))
-                        .background(if (isPlayingCurrent) Color(0xFF141518) else Color(0xFFF6F7F9))
-                        .border(1.dp, Color(0xFFE6E9ED), RoundedCornerShape(18.dp))
+                        .background(
+                            if (isPlayingCurrent) Color(0xFFF7BAC6).copy(alpha = 0.85f)
+                            else if (track.isVideo) com.example.ui.theme.PastelBento.Teal.copy(alpha = 0.85f)
+                            else Color.White.copy(alpha = 0.78f),
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.90f), RoundedCornerShape(18.dp))
                         .clickable(onClick = onPlay)
-                        .padding(horizontal = 20.dp)
+                        .padding(horizontal = 18.dp)
                         .testTag("explore_play_button"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = if (track.isVideo) "Watch" else "Play",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                        color = if (isPlayingCurrent) Color.White else Color(0xFF141518),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        color = com.example.ui.theme.PastelBento.EspressoInk,
                     )
                 }
             }
         } else {
-            // Unfocused clean floating circular disc + angled title & artist
+            // Unfocused clean lag-free circular disc + angled title & artist (zero heavy shadow())
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -404,8 +513,8 @@ private fun ArcTrackRow(
                     TrackArtwork(
                         track = track,
                         modifier = Modifier
-                            .size(68.dp)
-                            .shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.14f)),
+                            .size(66.dp)
+                            .border(1.2.dp, Color.White.copy(alpha = 0.78f), CircleShape),
                         shape = CircleShape,
                     )
                     if (track.isVideo) {
@@ -413,7 +522,7 @@ private fun ArcTrackRow(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.6f)),
+                                .background(Color.Black.copy(alpha = 0.56f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))

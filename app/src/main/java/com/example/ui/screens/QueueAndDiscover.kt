@@ -448,6 +448,8 @@ fun AccountStudioPanel(
     onImportLyrics: () -> Unit,
     onOpenUrl: () -> Unit,
     onReplayIntro: () -> Unit = {},
+    onScanDeviceMedia: () -> Unit = {},
+    onOpenThemeBuilder: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = Studio.colors
@@ -469,8 +471,8 @@ fun AccountStudioPanel(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Player Style", style = MaterialTheme.typography.titleSmall, color = c.inkSecondary)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    MinimalPillChip("Pastel Album", useAlbumStyle, { onSetAlbumStyle(true) }, Modifier.weight(1f))
-                    MinimalPillChip("Vinyl Deck", !useAlbumStyle, { onSetAlbumStyle(false) }, Modifier.weight(1f))
+                    MinimalPillChip("Stage Art", useAlbumStyle, { onSetAlbumStyle(true) }, Modifier.weight(1f))
+                    MinimalPillChip("Aura Vinyl", !useAlbumStyle, { onSetAlbumStyle(false) }, Modifier.weight(1f))
                 }
             }
         }
@@ -511,7 +513,11 @@ fun AccountStudioPanel(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Library & Sound Tools", style = MaterialTheme.typography.titleSmall, color = c.inkSecondary)
+                AccountActionRow("Custom Photo Theme Studio", "Upload your photo, blur, glass opacity, colors & play style", onOpenThemeBuilder)
+                HorizontalDivider(color = c.divider)
                 AccountActionRow("Equalizer & Sleep Timer", "10-band EQ, bass boost, playback speed", onOpenEq)
+                HorizontalDivider(color = c.divider)
+                AccountActionRow("Scan Phone Music & Video", "Grant access and load all songs & clips automatically", onScanDeviceMedia)
                 HorizontalDivider(color = c.divider)
                 AccountActionRow("Import Local Audio", "MP3, WAV, M4A, OGG, FLAC", onImportAudio)
                 HorizontalDivider(color = c.divider)
@@ -521,7 +527,7 @@ fun AccountStudioPanel(
                 HorizontalDivider(color = c.divider)
                 AccountActionRow("Stream from URL", "Play any direct https:// audio or video link", onOpenUrl)
                 HorizontalDivider(color = c.divider)
-                AccountActionRow("Replay App Intro", "Show the New Age Of Music opening screen", onReplayIntro)
+                AccountActionRow("Replay App Intro", "Show the musical buddy opening screen", onReplayIntro)
             }
         }
     }

@@ -108,6 +108,9 @@ interface TrackDao {
 
     @Query("SELECT COUNT(*) FROM tracks")
     suspend fun count(): Int
+
+    @Query("SELECT uri FROM tracks")
+    suspend fun getAllUris(): List<String>
 }
 
 @Dao

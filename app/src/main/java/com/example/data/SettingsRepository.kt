@@ -12,16 +12,21 @@ import com.example.model.BackgroundQuality
 import com.example.model.CharacterAccessory
 import com.example.model.CharacterColorPreset
 import com.example.model.CharacterKind
+import com.example.model.CustomArtShape
+import com.example.model.CustomPlayStyle
+import com.example.model.CustomThemeConfig
+import com.example.model.GlassTintMode
 import com.example.model.MoodOverride
 import com.example.model.PlayerSkin
 import com.example.ui.theme.ClayThemeId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import androidx.datastore.preferences.core.longPreferencesKey
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "moodclay_prefs")
 
 data class PlayerSettings(
-    val themeId: ClayThemeId = ClayThemeId.BLUSH_PASTEL,
+    val themeId: ClayThemeId = ClayThemeId.PASTEL_BENTO,
     val skin: PlayerSkin = PlayerSkin.VINYL,
     val characterKind: CharacterKind = CharacterKind.CAT,
     val characterAccessory: CharacterAccessory = CharacterAccessory.HEADPHONES,
@@ -34,6 +39,7 @@ data class PlayerSettings(
     val visualizerEnabled: Boolean = true,
     val showMoodDebug: Boolean = false,
     val audioOnlyForVideo: Boolean = false,
+    val customTheme: CustomThemeConfig = CustomThemeConfig(),
 )
 
 class SettingsRepository(private val context: Context) {
@@ -52,12 +58,39 @@ class SettingsRepository(private val context: Context) {
         val VISUALIZER = booleanPreferencesKey("visualizer_enabled")
         val DEBUG_PANEL = booleanPreferencesKey("show_mood_debug")
         val VIDEO_AUDIO_ONLY = booleanPreferencesKey("video_audio_only")
+
+        // User-built Custom Theme Builder keys
+        val CT_ENABLED = booleanPreferencesKey("custom_theme_enabled")
+        val CT_PHOTO_PATH = stringPreferencesKey("custom_theme_photo_path")
+        val CT_BLUR_DP = floatPreferencesKey("custom_theme_blur_dp")
+        val CT_DIM_ALPHA = floatPreferencesKey("custom_theme_dim_alpha")
+        val CT_GLASS_ALPHA = floatPreferencesKey("custom_theme_glass_alpha")
+        val CT_CORNER_DP = floatPreferencesKey("custom_theme_corner_dp")
+        val CT_ACCENT_ARGB = longPreferencesKey("custom_theme_accent_argb")
+        val CT_TINT_MODE = stringPreferencesKey("custom_theme_tint_mode")
+        val CT_PLAY_STYLE = stringPreferencesKey("custom_theme_play_style")
+        val CT_ART_SHAPE = stringPreferencesKey("custom_theme_art_shape")
     }
 
     val settingsFlow: Flow<PlayerSettings> = context.dataStore.data.map { prefs ->
+        val customTheme = CustomThemeConfig(
+            enabled = prefs[Keys.CT_ENABLED] ?: false,
+            backgroundPhotoPath = prefs[Keys.CT_PHOTO_PATH]?.takeIf { it.isNotBlank() },
+            blurDp = (prefs[Keys.CT_BLUR_DP] ?: 6f).coerceIn(0f, 24f),
+            dimAlpha = (prefs[Keys.CT_DIM_ALPHA] ?: 0.22f).coerceIn(0f, 0.78f),
+            glassAlpha = (prefs[Keys.CT_GLASS_ALPHA] ?: 0.34f).coerceIn(0.08f, 0.78f),
+            cornerRadiusDp = (prefs[Keys.CT_CORNER_DP] ?: 28f).coerceIn(10f, 38f),
+            accentArgb = prefs[Keys.CT_ACCENT_ARGB] ?: 0xFFF7BAC6L,
+            tintMode = prefs[Keys.CT_TINT_MODE]?.let { runCatching { GlassTintMode.valueOf(it) }.getOrNull() }
+                ?: GlassTintMode.FROST_LIGHT,
+            playStyle = prefs[Keys.CT_PLAY_STYLE]?.let { runCatching { CustomPlayStyle.valueOf(it) }.getOrNull() }
+                ?: CustomPlayStyle.GLASS,
+            artShape = prefs[Keys.CT_ART_SHAPE]?.let { runCatching { CustomArtShape.valueOf(it) }.getOrNull() }
+                ?: CustomArtShape.ROUNDED,
+        )
         PlayerSettings(
             themeId = prefs[Keys.THEME]?.let { runCatching { ClayThemeId.valueOf(it) }.getOrNull() }
-                ?: ClayThemeId.BLUSH_PASTEL,
+                ?: ClayThemeId.PASTEL_BENTO,
             skin = prefs[Keys.SKIN]?.let { runCatching { PlayerSkin.valueOf(it) }.getOrNull() }
                 ?: PlayerSkin.VINYL,
             characterKind = prefs[Keys.CHARACTER]?.let { runCatching { CharacterKind.valueOf(it) }.getOrNull() }
@@ -76,6 +109,7 @@ class SettingsRepository(private val context: Context) {
             visualizerEnabled = prefs[Keys.VISUALIZER] ?: true,
             showMoodDebug = prefs[Keys.DEBUG_PANEL] ?: false,
             audioOnlyForVideo = prefs[Keys.VIDEO_AUDIO_ONLY] ?: false,
+            customTheme = customTheme,
         )
     }
 
@@ -92,4 +126,23 @@ class SettingsRepository(private val context: Context) {
     suspend fun setVisualizer(enabled: Boolean) = context.dataStore.edit { it[Keys.VISUALIZER] = enabled }
     suspend fun setShowDebug(show: Boolean) = context.dataStore.edit { it[Keys.DEBUG_PANEL] = show }
     suspend fun setAudioOnlyForVideo(audioOnly: Boolean) = context.dataStore.edit { it[Keys.VIDEO_AUDIO_ONLY] = audioOnly }
+
+    suspend fun saveCustomTheme(cfg: CustomThemeConfig) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CT_ENABLED] = cfg.enabled
+            if (cfg.backgroundPhotoPath.isNullOrBlank()) {
+                prefs.remove(Keys.CT_PHOTO_PATH)
+            } else {
+                prefs[Keys.CT_PHOTO_PATH] = cfg.backgroundPhotoPath
+            }
+            prefs[Keys.CT_BLUR_DP] = cfg.blurDp.coerceIn(0f, 24f)
+            prefs[Keys.CT_DIM_ALPHA] = cfg.dimAlpha.coerceIn(0f, 0.78f)
+            prefs[Keys.CT_GLASS_ALPHA] = cfg.glassAlpha.coerceIn(0.08f, 0.78f)
+            prefs[Keys.CT_CORNER_DP] = cfg.cornerRadiusDp.coerceIn(10f, 38f)
+            prefs[Keys.CT_ACCENT_ARGB] = cfg.accentArgb
+            prefs[Keys.CT_TINT_MODE] = cfg.tintMode.name
+            prefs[Keys.CT_PLAY_STYLE] = cfg.playStyle.name
+            prefs[Keys.CT_ART_SHAPE] = cfg.artShape.name
+        }
+    }
 }

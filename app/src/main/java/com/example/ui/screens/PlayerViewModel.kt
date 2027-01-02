@@ -3,21 +3,29 @@ package com.example.ui.screens
 import android.app.Application
 import android.content.Intent
 import android.media.MediaMetadataRetriever
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioEngine
 import com.example.audio.DemoTrackSynthesizer
+import com.example.data.DeviceMediaScanner
 import com.example.data.PlayerSettings
 import com.example.data.SettingsRepository
 import com.example.data.db.MoodClayDatabase
 import com.example.data.db.toEntity
+import com.example.model.CustomThemeConfig
 import com.example.model.EqPreset
 import com.example.model.MoodType
 import com.example.model.RepeatMode
 import com.example.model.Track
 import com.example.ui.theme.ClayThemeId
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,8 +74,13 @@ data class MinimalUiState(
     val searchQuery: String = "",
     val showEqSheet: Boolean = false,
     val showStudioSheet: Boolean = false,
+    val showThemeBuilder: Boolean = false,
     val showUrlDialog: Boolean = false,
     val statusMessage: String? = null,
+    val mediaPermissionGranted: Boolean = false,
+    val isScanningDevice: Boolean = false,
+    val deviceAudioCount: Int = 0,
+    val deviceVideoCount: Int = 0,
 )
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
@@ -112,6 +125,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (first != null && _uiState.value.currentTrack == null) {
                 _uiState.update { it.copy(currentTrack = first, durationMs = first.durationMs) }
             }
+            val hasPerm = DeviceMediaScanner.hasAnyMediaPermission(application)
+            _uiState.update { it.copy(mediaPermissionGranted = hasPerm) }
+            if (hasPerm) {
+                scanDeviceMedia(silentIfEmpty = true)
+            }
         }
 
         // Lag-free position poll: updates smoothly at 120ms ONLY while playing!
@@ -137,9 +155,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     if (pos != s.positionMs || minsLeft != s.sleepMinutesLeft) {
                         _uiState.update { it.copy(positionMs = pos, sleepMinutesLeft = minsLeft) }
                     }
-                    delay(120L)
+                    delay(250L)
                 } else {
-                    delay(350L)
+                    delay(500L)
                 }
             }
         }
@@ -173,12 +191,81 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun closeVideo() = _uiState.update { it.copy(activeVideoTrack = null) }
 
+    fun nextVideo() {
+        val videos = tracks.value.filter { it.isVideo }
+        if (videos.size <= 1) return
+        val curIdx = videos.indexOfFirst { it.id == _uiState.value.activeVideoTrack?.id }
+        val next = videos[(curIdx + 1) % videos.size]
+        _uiState.update { it.copy(activeVideoTrack = next, currentTrack = next) }
+    }
+
+    fun prevVideo() {
+        val videos = tracks.value.filter { it.isVideo }
+        if (videos.size <= 1) return
+        val curIdx = videos.indexOfFirst { it.id == _uiState.value.activeVideoTrack?.id }.coerceAtLeast(0)
+        val prev = videos[(curIdx - 1 + videos.size) % videos.size]
+        _uiState.update { it.copy(activeVideoTrack = prev, currentTrack = prev) }
+    }
+
+    fun cycleSpeed() {
+        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val cur = _uiState.value.speed
+        val idx = speeds.indexOfFirst { kotlin.math.abs(it - cur) < 0.05f }
+        setSpeed(speeds[(idx + 1) % speeds.size])
+    }
+
+    fun onMediaPermissionResult(granted: Boolean) {
+        val hasPerm = granted || DeviceMediaScanner.hasAnyMediaPermission(getApplication())
+        _uiState.update { it.copy(mediaPermissionGranted = hasPerm) }
+        if (hasPerm) {
+            scanDeviceMedia(silentIfEmpty = false)
+        } else {
+            _uiState.update { it.copy(statusMessage = "Media permission denied — you can still import files manually") }
+        }
+    }
+
+    fun scanDeviceMedia(silentIfEmpty: Boolean = false) {
+        val app = getApplication<Application>()
+        if (!DeviceMediaScanner.hasAnyMediaPermission(app)) {
+            _uiState.update { it.copy(mediaPermissionGranted = false) }
+            return
+        }
+        if (_uiState.value.isScanningDevice) return
+        _uiState.update { it.copy(isScanningDevice = true, mediaPermissionGranted = true) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val scanned = DeviceMediaScanner.scanAllMedia(app)
+                val existingUris = trackDao.getAllUris().toHashSet()
+                val newItems = scanned.tracks.filter { it.uri !in existingUris }
+                if (newItems.isNotEmpty()) {
+                    trackDao.insertTracks(newItems.map { it.toEntity() })
+                }
+                Triple(scanned.audioCount, scanned.videoCount, newItems.size)
+            }
+            val (audioCount, videoCount, addedCount) = result
+            val msg = when {
+                addedCount > 0 -> "Loaded $audioCount songs & $videoCount videos ($addedCount new)"
+                !silentIfEmpty -> "Library synced: $audioCount songs & $videoCount videos"
+                else -> null
+            }
+            _uiState.update {
+                it.copy(
+                    isScanningDevice = false,
+                    deviceAudioCount = audioCount,
+                    deviceVideoCount = videoCount,
+                    statusMessage = msg ?: it.statusMessage,
+                )
+            }
+        }
+    }
+
     fun setAlbumStyle(useAlbum: Boolean) = _uiState.update { it.copy(useAlbumStyle = useAlbum) }
     fun setQueueExpanded(expanded: Boolean) = _uiState.update {
         it.copy(queueExpanded = expanded)
     }
     fun setShowEqSheet(show: Boolean) = _uiState.update { it.copy(showEqSheet = show) }
     fun setShowStudioSheet(show: Boolean) = _uiState.update { it.copy(showStudioSheet = show) }
+    fun setShowThemeBuilder(show: Boolean) = _uiState.update { it.copy(showThemeBuilder = show) }
     fun setShowUrlDialog(show: Boolean) = _uiState.update { it.copy(showUrlDialog = show) }
     fun setSearchQuery(q: String) = _uiState.update { it.copy(searchQuery = q) }
     fun dismissMessage() = _uiState.update { it.copy(statusMessage = null) }
@@ -328,6 +415,94 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setTheme(theme: ClayThemeId) {
         viewModelScope.launch { settingsRepo.setTheme(theme) }
+    }
+
+    fun updateCustomTheme(transform: (CustomThemeConfig) -> CustomThemeConfig) {
+        val next = transform(settings.value.customTheme)
+        viewModelScope.launch { settingsRepo.saveCustomTheme(next) }
+    }
+
+    fun resetCustomTheme() {
+        val currentPath = settings.value.customTheme.backgroundPhotoPath
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!currentPath.isNullOrBlank()) {
+                runCatching { File(currentPath).delete() }
+            }
+            settingsRepo.saveCustomTheme(CustomThemeConfig())
+            _uiState.update { it.copy(statusMessage = "Custom player theme reset") }
+        }
+    }
+
+    fun removeCustomThemePhoto() {
+        val current = settings.value.customTheme
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!current.backgroundPhotoPath.isNullOrBlank()) {
+                runCatching { File(current.backgroundPhotoPath).delete() }
+            }
+            settingsRepo.saveCustomTheme(current.copy(backgroundPhotoPath = null))
+            _uiState.update { it.copy(statusMessage = "Background photo removed") }
+        }
+    }
+
+    fun importCustomThemePhoto(uri: Uri) {
+        val app = getApplication<Application>()
+        val oldPath = settings.value.customTheme.backgroundPhotoPath
+        viewModelScope.launch(Dispatchers.IO) {
+            val savedPath = runCatching {
+                val decoded: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val src = ImageDecoder.createSource(app.contentResolver, uri)
+                    ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val maxSide = maxOf(info.size.width, info.size.height)
+                        if (maxSide > 1440) {
+                            val scale = 1440f / maxSide.toFloat()
+                            decoder.setTargetSize(
+                                (info.size.width * scale).toInt().coerceAtLeast(1),
+                                (info.size.height * scale).toInt().coerceAtLeast(1),
+                            )
+                        }
+                    }
+                } else {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    app.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
+                    var sample = 1
+                    val maxSide = maxOf(opts.outWidth, opts.outHeight)
+                    while (maxSide / sample > 1440) sample *= 2
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    app.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, decodeOpts)
+                    }
+                }
+                if (decoded == null) return@runCatching null
+                val outFile = File(app.filesDir, "custom_theme_bg_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(outFile).use { stream ->
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 86, stream)
+                }
+                decoded.recycle()
+                outFile.absolutePath
+            }.getOrNull()
+
+            if (savedPath != null) {
+                if (!oldPath.isNullOrBlank() && oldPath != savedPath) {
+                    runCatching { File(oldPath).delete() }
+                }
+                val updated = settings.value.customTheme.copy(
+                    enabled = true,
+                    backgroundPhotoPath = savedPath,
+                )
+                settingsRepo.saveCustomTheme(updated)
+                _uiState.update {
+                    it.copy(
+                        bottomSection = BottomSection.DISCOVER,
+                        statusMessage = "Custom photo applied to player",
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(statusMessage = "Could not load selected photo") }
+            }
+        }
     }
 
     fun addStreamUrl(title: String, url: String, mood: MoodType) {

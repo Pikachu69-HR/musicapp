@@ -1,20 +1,25 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,76 +29,146 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlinx.coroutines.launch
+
+private data class IntroMoodChar(
+    val emoji: String,
+    val label: String,
+    val bodyTop: Color,
+    val bodyBottom: Color,
+    val headphone: Color,
+    val cheek: Color,
+    val skyTop: Color,
+    val skyBottom: Color,
+)
+
+private val INTRO_MOODS = listOf(
+    IntroMoodChar(
+        emoji = "🎧",
+        label = "Vibing",
+        bodyTop = Color(0xFFFFF8E8),
+        bodyBottom = Color(0xFFFFE5B8),
+        headphone = Color(0xFFFF7D85),
+        cheek = Color(0xFFFF9FAA),
+        skyTop = Color(0xFFD8F1FF),
+        skyBottom = Color(0xFFFFF4E3),
+    ),
+    IntroMoodChar(
+        emoji = "🎵",
+        label = "Dreamy",
+        bodyTop = Color(0xFFF3ECFF),
+        bodyBottom = Color(0xFFD9C9FF),
+        headphone = Color(0xFF4ECDC4),
+        cheek = Color(0xFFFF9CC4),
+        skyTop = Color(0xFFE7DDFF),
+        skyBottom = Color(0xFFFFEEF4),
+    ),
+    IntroMoodChar(
+        emoji = "✨",
+        label = "Joyful",
+        bodyTop = Color(0xFFE4FBF0),
+        bodyBottom = Color(0xFFBCEBD6),
+        headphone = Color(0xFFFFA94D),
+        cheek = Color(0xFFFF96A8),
+        skyTop = Color(0xFFD6F7E8),
+        skyBottom = Color(0xFFFFF9DF),
+    ),
+)
 
 /**
- * Editorial "New Age Of Music" app-open intro screen matching the left reference phone:
- * overlapping ivory vinyl discs + shimmering holographic CD at the top, a translucent
- * retro cassette drifting on the right, bold layered typography, and a glossy pill CTA.
- * Uses GPU-only Canvas & graphicsLayer animations with zero software blur filters.
+ * Playful, joyful, character-led opening screen with:
+ * - Expressive animated headphone music buddy + tap-to-switch mood emoji pills
+ * - Vibrant sky-cream-mint-lavender theme (completely distinct from the inner player)
+ * - Tactile 3D extruded pill "Let's Play!" button with real physical press travel
+ * - ZERO file-access / storage permission prompts on startup!
  */
 @Composable
 fun AppOpenIntroScreen(
     onGetStarted: () -> Unit,
     modifier: Modifier = Modifier,
+    mediaPermissionGranted: Boolean = false,
+    isScanningDevice: Boolean = false,
+    mediaSummary: String? = null,
+    onScanDeviceMedia: () -> Unit = {},
+    onOpenSection: (BottomSection) -> Unit = {},
+    onOpenVinyl: () -> Unit = {},
+    onOpenEq: () -> Unit = {},
 ) {
-    val infinite = rememberInfiniteTransition(label = "intro_motion")
-    val cdSpin by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(24_000, easing = LinearEasing)),
-        label = "cd_spin",
-    )
-    val reelSpin by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(9_000, easing = LinearEasing)),
-        label = "reel_spin",
-    )
-    val floatY by infinite.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
+    var moodIdx by remember { mutableIntStateOf(0) }
+    val mood = INTRO_MOODS[moodIdx]
+
+    val entryScale = remember { Animatable(0.84f) }
+    val entryAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        launch { entryAlpha.animateTo(1f, tween(300)) }
+        launch {
+            entryScale.animateTo(
+                1f,
+                spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+    }
+
+    // One single super-lightweight bob transition (GPU translationY only!)
+    val bob by rememberInfiniteTransition(label = "buddy_bob").animateFloat(
+        initialValue = -6f,
+        targetValue = 6f,
         animationSpec = infiniteRepeatable(
-            tween(3_600, easing = FastOutSlowInEasing),
+            tween(1800, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "float_y",
+        label = "bob_y",
+    )
+
+    // Tactile 3D button press state
+    val btnInteraction = remember { MutableInteractionSource() }
+    val btnPressed by btnInteraction.collectIsPressedAsState()
+    val pressOffset by animateDpAsState(
+        targetValue = if (btnPressed) 5.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessHigh),
+        label = "btn_3d_press",
     )
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
-                Brush.linearGradient(
-                    0.0f to Color(0xFFF6F7FA),
-                    0.45f to Color(0xFFF4F1EB),
-                    0.75f to Color(0xFFEEF3F9),
-                    1.0f to Color(0xFFEAF0F7),
+                Brush.verticalGradient(
+                    0.0f to mood.skyTop,
+                    0.58f to Color(0xFFFFFBF4),
+                    1.0f to mood.skyBottom,
                 ),
             ),
     ) {
@@ -102,156 +177,227 @@ fun AppOpenIntroScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 500.dp)
                 .align(Alignment.Center)
-                .padding(horizontal = 28.dp, vertical = 22.dp),
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top trio of overlapping ivory vinyl discs + holographic CD
-            BoxWithConstraints(
+            // Top playful brand tag
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(210.dp)
-                    .padding(top = 10.dp),
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.White.copy(alpha = 0.78f))
+                    .border(1.5.dp, Color(0xFF28232E).copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val discSize = (maxWidth * 0.50f).coerceIn(138.dp, 186.dp)
-                val step = maxWidth * 0.25f
-
-                // Leftmost ivory vinyl
-                IvoryVinylDisc(
-                    modifier = Modifier
-                        .size(discSize)
-                        .offset(x = 0.dp, y = 10.dp)
-                        .graphicsLayer { rotationZ = cdSpin * 0.15f },
-                )
-                // Middle ivory vinyl
-                IvoryVinylDisc(
-                    modifier = Modifier
-                        .size(discSize)
-                        .offset(x = step, y = 10.dp)
-                        .graphicsLayer { rotationZ = -cdSpin * 0.12f },
-                )
-                // Foreground holographic optical CD
-                HolographicDisc(
-                    modifier = Modifier
-                        .size(discSize)
-                        .offset(x = step * 1.98f, y = 6.dp)
-                        .shadow(
-                            elevation = 14.dp,
-                            shape = CircleShape,
-                            ambientColor = Color(0xFF9EA6B8).copy(alpha = 0.35f),
-                            spotColor = Color(0xFF8C96AA).copy(alpha = 0.28f),
-                        )
-                        .graphicsLayer { rotationZ = cdSpin },
+                Text(text = mood.emoji, fontSize = 15.sp)
+                Text(
+                    text = "MOODCLAY",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.8.sp,
+                    ),
+                    color = Color(0xFF28232E),
                 )
             }
 
-            // Middle subtle shelf curve + translucent cassette drifting on the right
+            // Centerpiece cute music buddy character + floating emoji notes
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .graphicsLayer {
+                        alpha = entryAlpha.value
+                        scaleX = entryScale.value
+                        scaleY = entryScale.value
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { moodIdx = (moodIdx + 1) % INTRO_MOODS.size },
+                contentAlignment = Alignment.Center,
             ) {
-                // Soft curved surface reflection arc
-                Canvas(
+                // Floating expressive emoji notes around the character
+                Text(
+                    text = "🎶",
+                    fontSize = 30.sp,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .align(Alignment.TopCenter),
+                        .offset(x = (-104).dp, y = (-72 + bob * 0.8f).dp)
+                        .graphicsLayer { rotationZ = -12f },
+                )
+                Text(
+                    text = "✨",
+                    fontSize = 24.sp,
+                    modifier = Modifier.offset(x = 102.dp, y = (-84 - bob * 0.6f).dp),
+                )
+                Text(
+                    text = "💛",
+                    fontSize = 22.sp,
+                    modifier = Modifier.offset(x = 108.dp, y = (46 + bob * 0.7f).dp),
+                )
+                Text(
+                    text = "🎧",
+                    fontSize = 26.sp,
+                    modifier = Modifier
+                        .offset(x = (-102).dp, y = (54 - bob * 0.5f).dp)
+                        .graphicsLayer { rotationZ = 10f },
+                )
+
+                // Cute bobbing music buddy drawn cleanly on GPU Canvas
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.graphicsLayer { translationY = bob },
                 ) {
-                    drawArc(
-                        color = Color.White.copy(alpha = 0.72f),
-                        startAngle = 15f,
-                        sweepAngle = 150f,
-                        useCenter = false,
-                        topLeft = Offset(-size.width * 0.08f, -size.height * 2.2f),
-                        size = Size(size.width * 1.16f, size.height * 3.1f),
-                        style = Stroke(width = 3.dp.toPx()),
+                    CuteMusicBuddy(
+                        bodyTop = mood.bodyTop,
+                        bodyBottom = mood.bodyBottom,
+                        headphoneColor = mood.headphone,
+                        cheekColor = mood.cheek,
+                        modifier = Modifier.size(220.dp),
+                    )
+                    // Soft grounding oval shadow
+                    Box(
+                        modifier = Modifier
+                            .size(width = 128.dp, height = 16.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF28232E).copy(alpha = 0.08f)),
                     )
                 }
-
-                // Translucent retro cassette deck bleeding softly off the right edge
-                TranslucentCassette(
-                    reelRotation = reelSpin,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .offset(x = 52.dp, y = floatY.dp)
-                        .width(236.dp)
-                        .height(152.dp),
-                )
             }
 
-            // Bold layered editorial headline + glossy pill CTA
+            // Interactive Mood Emoji Selector + Playful Headline + 3D Button
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                // Tap-to-change character mood pills
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    INTRO_MOODS.forEachIndexed { idx, item ->
+                        val active = idx == moodIdx
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (active) Color(0xFF28232E) else Color.White.copy(alpha = 0.76f))
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (active) Color(0xFF28232E) else Color(0xFF28232E).copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(18.dp),
+                                )
+                                .clickable { moodIdx = idx }
+                                .padding(horizontal = 13.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(item.emoji, fontSize = 13.sp)
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = if (active) Color.White else Color(0xFF28232E),
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
-                        text = "New",
+                        text = "Your Music,\nYour Mood!",
                         style = MaterialTheme.typography.displayMedium.copy(
-                            fontSize = 46.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-1.4).sp,
-                            lineHeight = 50.sp,
+                            fontSize = 36.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.9).sp,
+                            lineHeight = 40.sp,
                         ),
-                        color = Color(0xFF15171C),
+                        color = Color(0xFF28232E),
+                        textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "Age Of",
-                        style = MaterialTheme.typography.displayMedium.copy(
-                            fontSize = 46.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-1.4).sp,
-                            lineHeight = 50.sp,
-                        ),
-                        color = Color(0xFFA0A5AF),
-                    )
-                    Text(
-                        text = "Music",
-                        style = MaterialTheme.typography.displayMedium.copy(
-                            fontSize = 46.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-1.4).sp,
-                            lineHeight = 50.sp,
-                        ),
-                        color = Color(0xFF15171C),
+                        text = "Tap the buddy to switch vibes, then jump straight into your player.",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+                        color = Color(0xFF5D5668),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp),
                     )
                 }
 
+                // Distinctive 3D extruded candy-pill button (ZERO file access buttons here!)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
-                        .shadow(
-                            elevation = 10.dp,
-                            shape = RoundedCornerShape(29.dp),
-                            ambientColor = Color(0xFF9EAAC0).copy(alpha = 0.28f),
-                            spotColor = Color(0xFF8C98B2).copy(alpha = 0.22f),
-                        )
-                        .clip(RoundedCornerShape(29.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFFFDFEFF), Color(0xFFECF0F6)),
-                            ),
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.95f),
-                            shape = RoundedCornerShape(29.dp),
-                        )
-                        .clickable(onClick = onGetStarted)
-                        .testTag("intro_get_started"),
-                    contentAlignment = Alignment.Center,
+                        .height(66.dp),
                 ) {
-                    Text(
-                        text = "Get Started",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = Color(0xFF14161A),
+                    // Solid 3D bottom lip
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .align(Alignment.BottomCenter)
+                            .clip(RoundedCornerShape(29.dp))
+                            .background(Color(0xFFC94B5A)),
                     )
+                    // Raised tappable face that physically depresses down on tap
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .offset(y = pressOffset)
+                            .clip(RoundedCornerShape(29.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xFFFF7A88), Color(0xFFFF9B85)),
+                                ),
+                            )
+                            .border(2.dp, Color(0xFF28232E), RoundedCornerShape(29.dp))
+                            .clickable(
+                                interactionSource = btnInteraction,
+                                indication = null,
+                                onClick = onGetStarted,
+                            )
+                            .testTag("intro_get_started"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.92f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color(0xFF28232E),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Text(
+                                text = "Let's Play!",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.2.sp,
+                                ),
+                                color = Color(0xFF28232E),
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
             }
@@ -260,233 +406,135 @@ fun AppOpenIntroScreen(
 }
 
 @Composable
-private fun IvoryVinylDisc(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val c = Offset(size.width / 2f, size.height / 2f)
-        val r = size.minDimension / 2f
-        drawCircle(
-            brush = Brush.sweepGradient(
-                listOf(
-                    Color(0xFFE7E4DA),
-                    Color(0xFFF3F1EA),
-                    Color(0xFFDCD8CD),
-                    Color(0xFFF4F3EC),
-                    Color(0xFFE7E4DA),
-                ),
-                center = c,
-            ),
-            radius = r,
-            center = c,
-        )
-        // Fine concentric vinyl grooves
-        var gr = r * 0.94f
-        while (gr > r * 0.36f) {
-            drawCircle(
-                color = Color(0xFFC9C4B7).copy(alpha = 0.24f),
-                radius = gr,
-                center = c,
-                style = Stroke(width = 0.7.dp.toPx()),
-            )
-            gr -= 3.2.dp.toPx()
-        }
-        // Center white label & spindle hole
-        drawCircle(color = Color(0xFFFAFAFA), radius = r * 0.31f, center = c)
-        drawCircle(
-            color = Color(0xFFDAD6CA),
-            radius = r * 0.31f,
-            center = c,
-            style = Stroke(width = 1.dp.toPx()),
-        )
-        drawCircle(color = Color(0xFFEAECEF), radius = r * 0.045f, center = c)
-    }
-}
-
-@Composable
-private fun HolographicDisc(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val c = Offset(size.width / 2f, size.height / 2f)
-        val r = size.minDimension / 2f
-        // Metallic optical rim + iridescent sweep
-        drawCircle(
-            brush = Brush.sweepGradient(
-                listOf(
-                    Color(0xFFCFD4DF),
-                    Color(0xFFF7F8FC),
-                    Color(0xFFD8CBEF),
-                    Color(0xFFC5E5EC),
-                    Color(0xFFEAE6DF),
-                    Color(0xFF9EA6B6),
-                    Color(0xFFCFD4DF),
-                ),
-                center = c,
-            ),
-            radius = r,
-            center = c,
-        )
-        // Subtle optical wave rings
-        for (i in 0 until 14) {
-            val frac = 0.36f + i * 0.044f
-            drawCircle(
-                color = if (i % 2 == 0) Color(0xFF3E4451).copy(alpha = 0.18f) else Color.White.copy(alpha = 0.48f),
-                radius = r * frac,
-                center = c,
-                style = Stroke(width = (1.1 + (i % 3) * 0.4).dp.toPx()),
-            )
-        }
-        // Diagonal dark data glint
-        drawArc(
-            brush = Brush.linearGradient(listOf(Color(0xFF282C35).copy(alpha = 0.42f), Color.Transparent)),
-            startAngle = 195f,
-            sweepAngle = 55f,
-            useCenter = true,
-            topLeft = Offset(c.x - r * 0.96f, c.y - r * 0.96f),
-            size = Size(r * 1.92f, r * 1.92f),
-        )
-        drawArc(
-            brush = Brush.linearGradient(listOf(Color(0xFF282C35).copy(alpha = 0.25f), Color.Transparent)),
-            startAngle = 25f,
-            sweepAngle = 45f,
-            useCenter = true,
-            topLeft = Offset(c.x - r * 0.96f, c.y - r * 0.96f),
-            size = Size(r * 1.92f, r * 1.92f),
-        )
-        // Outer white crisp rim
-        drawCircle(
-            color = Color.White.copy(alpha = 0.85f),
-            radius = r - 1.dp.toPx(),
-            center = c,
-            style = Stroke(width = 2.dp.toPx()),
-        )
-        // Clear inner polycarbonate ring + hole
-        drawCircle(color = Color(0xFFE5E9F0), radius = r * 0.26f, center = c)
-        drawCircle(color = Color(0xFFCBD1DC), radius = r * 0.21f, center = c, style = Stroke(width = 1.dp.toPx()))
-        drawCircle(color = Color(0xFFF3F4F8), radius = r * 0.11f, center = c)
-    }
-}
-
-@Composable
-private fun TranslucentCassette(
-    reelRotation: Float,
+private fun CuteMusicBuddy(
+    bodyTop: Color,
+    bodyBottom: Color,
+    headphoneColor: Color,
+    cheekColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .shadow(
-                elevation = 14.dp,
-                shape = RoundedCornerShape(14.dp),
-                ambientColor = Color(0xFF9EA6B6).copy(alpha = 0.28f),
-                spotColor = Color(0xFF8C94A8).copy(alpha = 0.20f),
-            )
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        Color(0xFFF1F4F8).copy(alpha = 0.94f),
-                        Color(0xFFDCE2EC).copy(alpha = 0.82f),
-                        Color(0xFFF5F7FA).copy(alpha = 0.72f),
-                    ),
-                ),
-            )
-            .border(1.2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(14.dp)),
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
+    val outline = Color(0xFF28232E)
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h * 0.54f
+        val bodyR = w * 0.34f
 
-            // Inner white label window
+        // Little cute cat-like musical tufts / ears peeking above headphones
+        val leftEar = Path().apply {
+            moveTo(cx - bodyR * 0.68f, cy - bodyR * 0.56f)
+            lineTo(cx - bodyR * 0.80f, cy - bodyR * 1.08f)
+            lineTo(cx - bodyR * 0.24f, cy - bodyR * 0.84f)
+            close()
+        }
+        val rightEar = Path().apply {
+            moveTo(cx + bodyR * 0.68f, cy - bodyR * 0.56f)
+            lineTo(cx + bodyR * 0.80f, cy - bodyR * 1.08f)
+            lineTo(cx + bodyR * 0.24f, cy - bodyR * 0.84f)
+            close()
+        }
+        drawPath(leftEar, bodyTop)
+        drawPath(leftEar, outline, style = Stroke(width = 4.dp.toPx()))
+        drawPath(rightEar, bodyTop)
+        drawPath(rightEar, outline, style = Stroke(width = 4.dp.toPx()))
+
+        // Headphone headband arch
+        drawArc(
+            color = outline,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(cx - bodyR * 1.18f, cy - bodyR * 1.24f),
+            size = Size(bodyR * 2.36f, bodyR * 2.1f),
+            style = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = headphoneColor,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(cx - bodyR * 1.18f, cy - bodyR * 1.24f),
+            size = Size(bodyR * 2.36f, bodyR * 2.1f),
+            style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round),
+        )
+
+        // Plump soft buddy body
+        drawCircle(
+            brush = Brush.verticalGradient(listOf(bodyTop, bodyBottom)),
+            radius = bodyR,
+            center = Offset(cx, cy),
+        )
+        drawCircle(
+            color = outline,
+            radius = bodyR,
+            center = Offset(cx, cy),
+            style = Stroke(width = 4.dp.toPx()),
+        )
+
+        // Headphone earcups on left & right sides
+        listOf(-1f, 1f).forEach { dir ->
+            val cupW = w * 0.14f
+            val cupH = h * 0.25f
+            val left = if (dir < 0) cx - bodyR - cupW * 0.62f else cx + bodyR - cupW * 0.38f
+            val top = cy - cupH * 0.52f
             drawRoundRect(
-                color = Color(0xFFE9EDF3).copy(alpha = 0.88f),
-                topLeft = Offset(w * 0.06f, h * 0.10f),
-                size = Size(w * 0.88f, h * 0.56f),
-                cornerRadius = CornerRadius(6.dp.toPx()),
+                color = headphoneColor,
+                topLeft = Offset(left, top),
+                size = Size(cupW, cupH),
+                cornerRadius = CornerRadius(cupW / 2f, cupW / 2f),
             )
-            drawLine(
-                color = Color(0xFFC1C7D4),
-                start = Offset(w * 0.06f, h * 0.28f),
-                end = Offset(w * 0.94f, h * 0.28f),
-                strokeWidth = 1.dp.toPx(),
-            )
-            drawLine(
-                color = Color(0xFFCFD5E0),
-                start = Offset(w * 0.06f, h * 0.34f),
-                end = Offset(w * 0.94f, h * 0.34f),
-                strokeWidth = 0.8.dp.toPx(),
-            )
-
-            // Left spinning tape reel
-            val reelCenter = Offset(w * 0.34f, h * 0.56f)
-            val reelR = h * 0.19f
-            drawCircle(color = Color.White, radius = reelR, center = reelCenter)
-            drawCircle(
-                color = Color(0xFFC5CCD8),
-                radius = reelR,
-                center = reelCenter,
-                style = Stroke(width = 1.5.dp.toPx()),
-            )
-            rotate(reelRotation, pivot = reelCenter) {
-                for (i in 0 until 6) {
-                    val angle = i * 60f * (Math.PI / 180.0)
-                    val sx = reelCenter.x + cos(angle).toFloat() * reelR * 0.42f
-                    val sy = reelCenter.y + sin(angle).toFloat() * reelR * 0.42f
-                    val ex = reelCenter.x + cos(angle).toFloat() * reelR * 0.78f
-                    val ey = reelCenter.y + sin(angle).toFloat() * reelR * 0.78f
-                    drawLine(
-                        color = Color(0xFFB3BBC9),
-                        start = Offset(sx, sy),
-                        end = Offset(ex, ey),
-                        strokeWidth = 2.dp.toPx(),
-                    )
-                }
-            }
-            drawCircle(color = Color(0xFFECEFF4), radius = reelR * 0.40f, center = reelCenter)
-
-            // Right reel subtly visible
-            val rightCenter = Offset(w * 0.78f, h * 0.56f)
-            drawCircle(color = Color.White.copy(alpha = 0.65f), radius = reelR, center = rightCenter)
-            drawCircle(
-                color = Color(0xFFC5CCD8).copy(alpha = 0.5f),
-                radius = reelR,
-                center = rightCenter,
-                style = Stroke(width = 1.2.dp.toPx()),
-            )
-
-            // Bottom trapezoid edge
             drawRoundRect(
-                color = Color(0xFFD5DCE6).copy(alpha = 0.65f),
-                topLeft = Offset(w * 0.14f, h * 0.76f),
-                size = Size(w * 0.72f, h * 0.24f),
-                cornerRadius = CornerRadius(6.dp.toPx()),
+                color = outline,
+                topLeft = Offset(left, top),
+                size = Size(cupW, cupH),
+                cornerRadius = CornerRadius(cupW / 2f, cupW / 2f),
+                style = Stroke(width = 4.dp.toPx()),
             )
-            // Corner screw dots
-            listOf(
-                Offset(w * 0.05f, h * 0.07f),
-                Offset(w * 0.05f, h * 0.93f),
-                Offset(w * 0.24f, h * 0.89f),
-            ).forEach { pt ->
-                drawCircle(color = Color(0xFFAEB6C5), radius = 3.dp.toPx(), center = pt)
-            }
+            // Glossy cup dot
+            drawCircle(
+                color = Color.White.copy(alpha = 0.72f),
+                radius = cupW * 0.18f,
+                center = Offset(left + cupW * 0.5f, top + cupH * 0.30f),
+            )
         }
 
-        // Side label typography
-        Text(
-            text = "B",
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-            color = Color(0xFF282C36),
-            modifier = Modifier.padding(start = 18.dp, top = 16.dp),
-        )
-        Text(
-            text = "TYPE I / IEC I NORMAL",
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 7.5.sp, letterSpacing = 0.6.sp),
-            color = Color(0xFF7D8494),
-            modifier = Modifier.padding(start = 66.dp, top = 26.dp),
-        )
-        Text(
-            text = "90",
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-            color = Color(0xFF6B7280),
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 16.dp, bottom = 10.dp),
+        // Cute happy closed-arc smiling eyes
+        listOf(-1f, 1f).forEach { dir ->
+            val ex = cx + dir * bodyR * 0.34f
+            val ey = cy - bodyR * 0.08f
+            drawArc(
+                color = outline,
+                startAngle = 200f,
+                sweepAngle = 140f,
+                useCenter = false,
+                topLeft = Offset(ex - 11.dp.toPx(), ey - 7.dp.toPx()),
+                size = Size(22.dp.toPx(), 16.dp.toPx()),
+                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
+
+        // Rosy blush cheeks
+        listOf(-1f, 1f).forEach { dir ->
+            drawOval(
+                color = cheekColor.copy(alpha = 0.58f),
+                topLeft = Offset(cx + dir * bodyR * 0.54f - 11.dp.toPx(), cy + bodyR * 0.08f),
+                size = Size(22.dp.toPx(), 12.dp.toPx()),
+            )
+        }
+
+        // Cheerful singing smile mouth
+        val smile = Path().apply {
+            moveTo(cx - 12.dp.toPx(), cy + bodyR * 0.18f)
+            quadraticTo(cx, cy + bodyR * 0.38f, cx + 12.dp.toPx(), cy + bodyR * 0.18f)
+        }
+        drawPath(smile, outline, style = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round))
+
+        // Forehead glossy highlight
+        drawOval(
+            color = Color.White.copy(alpha = 0.55f),
+            topLeft = Offset(cx - bodyR * 0.32f, cy - bodyR * 0.72f),
+            size = Size(bodyR * 0.38f, bodyR * 0.18f),
         )
     }
 }

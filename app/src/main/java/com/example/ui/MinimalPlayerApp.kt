@@ -1,8 +1,10 @@
 package com.example.ui
 
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -14,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -72,6 +76,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -79,14 +84,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.model.RepeatMode
 import com.example.model.Track
+import com.example.data.DeviceMediaScanner
 import com.example.ui.components.HairlineScrubber
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TurntableDeck
 import com.example.ui.screens.AccountStudioPanel
 import com.example.ui.screens.AppOpenIntroScreen
 import com.example.ui.screens.BottomSection
+import com.example.ui.screens.CustomMusicPlayerScreen
+import com.example.ui.screens.CustomThemeBuilderSheet
 import com.example.ui.screens.EqualizerSheet
 import com.example.ui.screens.ExploreArcScreen
 import com.example.ui.screens.MinimalLyricsView
@@ -98,6 +107,7 @@ import com.example.ui.screens.UpNextQueuePanel
 import com.example.ui.screens.VideoModalPlayer
 import com.example.ui.theme.Studio
 import com.example.ui.theme.StudioTheme
+import java.io.File
 
 @Composable
 fun MinimalPlayerApp(viewModel: PlayerViewModel) {
@@ -124,6 +134,26 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
     val lrcPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri -> if (uri != null) viewModel.importLyrics(uri) }
+
+    // Zero-permission Android Photo Picker for custom player background photo
+    val customPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri -> if (uri != null) viewModel.importCustomThemePhoto(uri) }
+
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val anyGranted = result.values.any { it }
+        viewModel.onMediaPermissionResult(anyGranted)
+    }
+
+    val requestOrScanMedia: () -> Unit = {
+        if (DeviceMediaScanner.hasAllMediaPermissions(context)) {
+            viewModel.scanDeviceMedia(silentIfEmpty = false)
+        } else {
+            mediaPermissionLauncher.launch(DeviceMediaScanner.requiredMediaPermissions())
+        }
+    }
 
     BackHandler(
         enabled = ui.activeVideoTrack != null ||
@@ -157,6 +187,14 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
             )
         }
 
+        val ct = settings.customTheme
+        val customPhotoActiveOnPlayer = ct.enabled &&
+            ct.hasPhoto &&
+            ui.bottomSection == BottomSection.DISCOVER &&
+            !ui.queueExpanded
+        val headerInk = if (customPhotoActiveOnPlayer && ct.isDarkGlass) Color(0xFFF7F5F2) else c.ink
+        val headerSubInk = if (customPhotoActiveOnPlayer && ct.isDarkGlass) Color(0xFFD2CEC8) else c.inkSecondary.copy(alpha = 0.72f)
+
         Box(modifier = Modifier.fillMaxSize()) {
             // Main App Shell
             Box(
@@ -164,6 +202,28 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                     .fillMaxSize()
                     .background(bgBrush),
             ) {
+                // Full-bleed user-uploaded custom photo behind the player
+                if (customPhotoActiveOnPlayer && !ct.backgroundPhotoPath.isNullOrBlank()) {
+                    val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ct.blurDp > 0.5f) {
+                        Modifier.blur(ct.blurDp.dp)
+                    } else {
+                        Modifier
+                    }
+                    AsyncImage(
+                        model = File(ct.backgroundPhotoPath),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(blurMod),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ct.scrimColor.copy(alpha = ct.dimAlpha)),
+                    )
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -192,7 +252,7 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = c.ink,
+                                    tint = headerInk,
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
@@ -210,7 +270,7 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                         fontSize = 9.5.sp,
                                         letterSpacing = 1.6.sp,
                                     ),
-                                    color = c.inkSecondary.copy(alpha = 0.72f),
+                                    color = headerSubInk,
                                 )
                                 Text(
                                     text = when {
@@ -222,7 +282,7 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                     ),
-                                    color = c.ink,
+                                    color = headerInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -234,7 +294,7 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                     // Screen body
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         AnimatedContent(
-                            targetState = Triple(ui.bottomSection, ui.queueExpanded, ui.useAlbumStyle),
+                            targetState = Pair(ui.bottomSection, ui.queueExpanded),
                             transitionSpec = {
                                 if (targetState.second && !initialState.second) {
                                     (slideInVertically { it / 5 } + fadeIn(tween(220))) togetherWith fadeOut(tween(140))
@@ -243,7 +303,7 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                 }
                             },
                             label = "screen_switch",
-                        ) { (section, queueOpen, albumStyle) ->
+                        ) { (section, queueOpen) ->
                             when {
                                 queueOpen -> {
                                     UpNextQueuePanel(
@@ -270,6 +330,9 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                         onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
                                         onImportVideo = { videoPicker.launch(arrayOf("video/*")) },
                                         onOpenUrlDialog = { viewModel.setShowUrlDialog(true) },
+                                        mediaPermissionGranted = ui.mediaPermissionGranted,
+                                        isScanningDevice = ui.isScanningDevice,
+                                        onScanDeviceMedia = requestOrScanMedia,
                                     )
                                 }
 
@@ -289,6 +352,8 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                         onImportLyrics = { lrcPicker.launch(arrayOf("*/*")) },
                                         onOpenUrl = { viewModel.setShowUrlDialog(true) },
                                         onReplayIntro = viewModel::replayIntro,
+                                        onScanDeviceMedia = requestOrScanMedia,
+                                        onOpenThemeBuilder = { viewModel.setShowThemeBuilder(true) },
                                     )
                                 }
 
@@ -301,58 +366,23 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                     )
                                 }
 
-                                !albumStyle -> {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 24.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        TurntableDeck(
-                                            track = ui.currentTrack,
-                                            isPlaying = ui.isPlaying,
-                                            eqEnabled = ui.eqEnabled,
-                                            speed = ui.speed,
-                                            onToggleEq = { viewModel.setShowEqSheet(true) },
-                                            onTogglePlay = viewModel::togglePlayPause,
-                                            onSpeedChange = viewModel::setSpeed,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Spacer(Modifier.height(10.dp))
-                                        PlayerFooterControls(
-                                            ui = ui,
-                                            nextTrack = nextPreview(tracks, ui.currentTrack),
-                                            onTogglePlay = viewModel::togglePlayPause,
-                                            onPrev = viewModel::prevTrack,
-                                            onNext = viewModel::nextTrack,
-                                            onSeek = viewModel::seekTo,
-                                            onShuffle = viewModel::toggleShuffle,
-                                            onRepeat = viewModel::cycleRepeat,
-                                            onRepeatOne = { viewModel.cycleRepeat() },
-                                            onShare = {
-                                                val title = ui.currentTrack?.title ?: "MoodClay"
-                                                val share = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_TEXT, "Listening to $title on MoodClay")
-                                                }
-                                                runCatching { context.startActivity(Intent.createChooser(share, "Share")) }
-                                            },
-                                            onExpandQueue = { viewModel.setQueueExpanded(true) },
-                                        )
-                                    }
-                                }
-
                                 else -> {
-                                    ReferencePastelPlayerScreen(
+                                    CustomMusicPlayerScreen(
                                         ui = ui,
+                                        tracks = tracks,
                                         nextTrack = nextPreview(tracks, ui.currentTrack),
+                                        onToggleDeckMode = viewModel::setAlbumStyle,
+                                        onPlayTrack = { viewModel.playTrack(it, openPlayer = false) },
                                         onTogglePlay = viewModel::togglePlayPause,
                                         onPrev = viewModel::prevTrack,
                                         onNext = viewModel::nextTrack,
                                         onSeek = viewModel::seekTo,
                                         onShuffle = viewModel::toggleShuffle,
-                                        onRepeat = viewModel::cycleRepeat,
-                                        onRepeatOne = { viewModel.cycleRepeat() },
+                                        onCycleRepeat = viewModel::cycleRepeat,
+                                        onToggleFavorite = viewModel::toggleFavorite,
+                                        onOpenEq = { viewModel.setShowEqSheet(true) },
+                                        onCycleSpeed = viewModel::cycleSpeed,
+                                        onOpenLyrics = { viewModel.setBottomSection(BottomSection.MUSIC) },
                                         onShare = {
                                             val title = ui.currentTrack?.title ?: "MoodClay"
                                             val artist = ui.currentTrack?.artist ?: "MoodClay Studio"
@@ -363,6 +393,8 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                                             runCatching { context.startActivity(Intent.createChooser(share, "Share Track")) }
                                         },
                                         onExpandQueue = { viewModel.setQueueExpanded(true) },
+                                        customTheme = settings.customTheme,
+                                        onOpenThemeBuilder = { viewModel.setShowThemeBuilder(true) },
                                     )
                                 }
                             }
@@ -373,6 +405,8 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                     ReferenceBottomBar(
                         selected = ui.bottomSection,
                         onSelect = viewModel::setBottomSection,
+                        customAccent = if (customPhotoActiveOnPlayer) ct.accentColor else null,
+                        forceDarkGlass = customPhotoActiveOnPlayer && ct.isDarkGlass,
                     )
                 }
 
@@ -385,20 +419,48 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                 )
             }
 
-            // Smooth full-screen App Open Intro ("New Age Of Music")
+            // Flagship obsidian studio-stage App Open Intro
             AnimatedVisibility(
                 visible = ui.showIntro,
                 enter = fadeIn(tween(300)),
                 exit = fadeOut(tween(420)),
             ) {
-                AppOpenIntroScreen(onGetStarted = viewModel::dismissIntro)
+                val summary = if (ui.deviceAudioCount > 0 || ui.deviceVideoCount > 0) {
+                    "${ui.deviceAudioCount} songs · ${ui.deviceVideoCount} videos"
+                } else {
+                    null
+                }
+                AppOpenIntroScreen(
+                    onGetStarted = viewModel::dismissIntro,
+                    mediaPermissionGranted = ui.mediaPermissionGranted,
+                    isScanningDevice = ui.isScanningDevice,
+                    mediaSummary = summary,
+                    onScanDeviceMedia = requestOrScanMedia,
+                    onOpenSection = { section ->
+                        viewModel.dismissIntro()
+                        viewModel.setBottomSection(section)
+                    },
+                    onOpenVinyl = {
+                        viewModel.dismissIntro()
+                        viewModel.setAlbumStyle(false)
+                        viewModel.setBottomSection(BottomSection.DISCOVER)
+                    },
+                    onOpenEq = {
+                        viewModel.dismissIntro()
+                        viewModel.setBottomSection(BottomSection.DISCOVER)
+                        viewModel.setShowEqSheet(true)
+                    },
+                )
             }
 
-            // Full-screen in-app Video Player overlay
+            // Full-screen custom gesture Cinema Video Player overlay
             val videoTrack = ui.activeVideoTrack
             if (videoTrack != null) {
                 VideoModalPlayer(
                     track = videoTrack,
+                    hasMultipleVideos = tracks.count { it.isVideo } > 1,
+                    onPrevVideo = viewModel::prevVideo,
+                    onNextVideo = viewModel::nextVideo,
                     onClose = viewModel::closeVideo,
                 )
             }
@@ -430,6 +492,22 @@ fun MinimalPlayerApp(viewModel: PlayerViewModel) {
                     onImportLyrics = { lrcPicker.launch(arrayOf("*/*")) },
                     onOpenUrlDialog = { viewModel.setShowUrlDialog(true) },
                     onDismiss = { viewModel.setShowStudioSheet(false) },
+                )
+            }
+
+            if (ui.showThemeBuilder) {
+                CustomThemeBuilderSheet(
+                    config = settings.customTheme,
+                    currentTrack = ui.currentTrack,
+                    onPickPhoto = {
+                        customPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onRemovePhoto = viewModel::removeCustomThemePhoto,
+                    onUpdate = viewModel::updateCustomTheme,
+                    onReset = viewModel::resetCustomTheme,
+                    onDismiss = { viewModel.setShowThemeBuilder(false) },
                 )
             }
 
@@ -663,15 +741,32 @@ private fun PlayerFooterControls(
 private fun ReferenceBottomBar(
     selected: BottomSection,
     onSelect: (BottomSection) -> Unit,
+    customAccent: Color? = null,
+    forceDarkGlass: Boolean = false,
 ) {
     val c = Studio.colors
-    Column {
-        HorizontalDivider(color = c.divider, thickness = 0.8.dp)
+    val isDark = forceDarkGlass || c.id.isDark
+    val barInk = if (forceDarkGlass) Color(0xFFF7F5F2) else c.ink
+    val barMuted = if (forceDarkGlass) Color(0xFFC9C4BC) else c.inkMuted
+    val pillAccent = customAccent ?: Color(0xFFF7BAC6)
+    Column(
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                if (forceDarkGlass) Color(0xFF1A1B22).copy(alpha = 0.42f)
+                else Color.White.copy(alpha = if (isDark) 0.14f else 0.42f),
+            )
+            .border(
+                width = 1.dp,
+                color = Color.White.copy(alpha = if (isDark) 0.28f else 0.80f),
+                shape = RoundedCornerShape(28.dp),
+            ),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(c.surface)
-                .padding(top = 8.dp, bottom = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             BottomSection.entries.forEach { sec ->
@@ -685,25 +780,28 @@ private fun ReferenceBottomBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            if (active) pillAccent.copy(alpha = 0.48f) else Color.Transparent,
+                        )
                         .clickable { onSelect(sec) }
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = sec.label,
-                        tint = if (active) c.ink else c.navInactive,
+                        tint = if (active) barInk else barMuted,
                         modifier = Modifier.size(21.dp),
                     )
                     Text(
                         text = sec.label,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 10.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         ),
-                        color = if (active) c.ink else c.navInactive,
+                        color = if (active) barInk else barMuted,
                     )
                 }
             }

@@ -4,12 +4,44 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 enum class ClayThemeId(val displayName: String, val isDark: Boolean) {
+    PASTEL_BENTO("Linen", false),
     BLUSH_PASTEL("Blush", false),
     MINT_VINYL("Mint", false),
     PURE_WHITE("White", false),
     SKY_MIST("Sky", false),
     LAVENDER("Lavender", false),
     MIDNIGHT("Midnight", true),
+}
+
+/**
+ * Exact 6 harmonized sunlit pastel bento tile colors inspired by the user's uploaded palette.
+ */
+object PastelBento {
+    val LinenTop = Color(0xFFF6F1E8)
+    val LinenMid = Color(0xFFEFE9DD)
+    val LinenBottom = Color(0xFFE8E0D1)
+    val IvoryBoard = Color(0xFFF8F4EC)
+    val IvoryCard = Color(0xFFFDFBF6)
+    val EspressoInk = Color(0xFF2E2A26)
+    val UmberText = Color(0xFF665E55)
+    val StoneMuted = Color(0xFF9B9185)
+    val HairlineDivider = Color(0xFFE4DDD0)
+    val SunShadow = Color(0xFF4B3E2E)
+
+    val Peach = Color(0xFFF7D2B8)
+    val PeachDeep = Color(0xFFD99A73)
+    val Coral = Color(0xFFF3A3A0)
+    val CoralDeep = Color(0xFFD16D69)
+    val Teal = Color(0xFF85BDBB)
+    val TealDeep = Color(0xFF4E8C8A)
+    val Mint = Color(0xFFC2DEC9)
+    val MintDeep = Color(0xFF7CA687)
+    val Lavender = Color(0xFFCFC4DF)
+    val LavenderDeep = Color(0xFF9382AF)
+    val Gold = Color(0xFFF7DF8D)
+    val GoldDeep = Color(0xFFCFA538)
+
+    val AllTiles = listOf(Peach, Coral, Teal, Mint, Lavender, Gold)
 }
 
 @Immutable
@@ -36,7 +68,31 @@ data class MinimalPalette(
     val swatch: Color,
 )
 
-// Exact warm blush-pink-to-pure-white gradient matching reference screenshot
+// Default theme matching the uploaded warm sunlit linen + pastel bento palette
+val PastelBentoPalette = MinimalPalette(
+    id = ClayThemeId.PASTEL_BENTO,
+    bgTop = PastelBento.LinenTop,
+    bgMid = PastelBento.LinenMid,
+    bgBottom = PastelBento.LinenBottom,
+    surface = PastelBento.IvoryBoard,
+    surfaceSubtle = Color(0xFFF2ECE0),
+    divider = PastelBento.HairlineDivider,
+    ink = PastelBento.EspressoInk,
+    inkSecondary = PastelBento.UmberText,
+    inkMuted = PastelBento.StoneMuted,
+    navInactive = Color(0xFFB5AA9E),
+    accent = PastelBento.CoralDeep,
+    accentSoft = PastelBento.Coral,
+    accentHalo = PastelBento.Peach.copy(alpha = 0.45f),
+    badgeBg = PastelBento.Teal,
+    badgeInk = PastelBento.EspressoInk,
+    deckTop = PastelBento.IvoryCard,
+    deckBottom = Color(0xFFE7DFD0),
+    deckBorder = Color(0xFFFFFFFF),
+    swatch = PastelBento.Peach,
+)
+
+// Warm blush-pink-to-pure-white gradient
 val BlushPastelPalette = MinimalPalette(
     id = ClayThemeId.BLUSH_PASTEL,
     bgTop = Color(0xFFF8D5CE),
@@ -176,6 +232,7 @@ val MidnightPalette = MinimalPalette(
 )
 
 fun ClayThemeId.palette(): MinimalPalette = when (this) {
+    ClayThemeId.PASTEL_BENTO -> PastelBentoPalette
     ClayThemeId.BLUSH_PASTEL -> BlushPastelPalette
     ClayThemeId.MINT_VINYL -> MintVinylPalette
     ClayThemeId.PURE_WHITE -> PureWhitePalette
