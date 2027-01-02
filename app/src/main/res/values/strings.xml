@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">MoodClay</string>
+    <string name="widget_description">Transparent frosted glass audio player controls</string>
+    <string name="widget_album_art_desc">Album artwork</string>
+    <string name="widget_prev_desc">Previous song</string>
+    <string name="widget_play_desc">Play or pause song</string>
+    <string name="widget_next_desc">Next song</string>
 </resources>

@@ -23,6 +23,7 @@ import com.example.model.EqPreset
 import com.example.model.MoodType
 import com.example.model.RepeatMode
 import com.example.model.Track
+import com.example.service.PlaybackController
 import com.example.ui.theme.ClayThemeId
 import java.io.File
 import java.io.FileOutputStream
@@ -106,12 +107,42 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         audioEngine.setBassBoost(0f)
         audioEngine.setVolume(0.95f)
 
+        // Wire MediaSession Notification & Home Screen Glass Widget callbacks
+        PlaybackController.onTogglePlay = { togglePlayPause() }
+        PlaybackController.onPrev = { prevTrack() }
+        PlaybackController.onNext = { nextTrack() }
+        PlaybackController.onSeek = { pos -> seekTo(pos) }
+        PlaybackController.onStop = {
+            audioEngine.pause()
+            _uiState.update { it.copy(isPlaying = false) }
+        }
+
         audioEngine.onPrepared = { dur ->
-            _uiState.update { it.copy(durationMs = dur.coerceAtLeast(1000L)) }
+            val safeDur = dur.coerceAtLeast(1000L)
+            _uiState.update { it.copy(durationMs = safeDur) }
+            val s = _uiState.value
+            PlaybackController.syncAudioState(
+                context = application,
+                track = s.currentTrack,
+                isPlaying = s.isPlaying,
+                positionMs = s.positionMs,
+                durationMs = safeDur,
+                speed = s.speed,
+                startServiceIfActive = s.isPlaying,
+            )
         }
         audioEngine.onCompleted = { handleCompleted() }
         audioEngine.onError = { msg ->
             _uiState.update { it.copy(isPlaying = false, statusMessage = msg) }
+            PlaybackController.syncAudioState(
+                context = application,
+                track = _uiState.value.currentTrack,
+                isPlaying = false,
+                positionMs = _uiState.value.positionMs,
+                durationMs = _uiState.value.durationMs,
+                speed = _uiState.value.speed,
+                startServiceIfActive = false,
+            )
         }
 
         // Seed 6 original musical mood tracks on first launch
@@ -121,9 +152,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 trackDao.insertTracks(demos.map { it.toEntity() })
             }
             delay(80)
-            val first = tracks.value.firstOrNull() ?: demos.firstOrNull()
+            val first = tracks.value.firstOrNull { !it.isVideo } ?: demos.firstOrNull()
             if (first != null && _uiState.value.currentTrack == null) {
                 _uiState.update { it.copy(currentTrack = first, durationMs = first.durationMs) }
+                PlaybackController.syncAudioState(
+                    context = application,
+                    track = first,
+                    isPlaying = false,
+                    positionMs = 0L,
+                    durationMs = first.durationMs,
+                    speed = 1.0f,
+                    startServiceIfActive = false,
+                )
             }
             val hasPerm = DeviceMediaScanner.hasAnyMediaPermission(application)
             _uiState.update { it.copy(mediaPermissionGranted = hasPerm) }
@@ -187,7 +227,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun replayIntro() = _uiState.update { it.copy(showIntro = true) }
     fun openVideo(track: Track) {
         audioEngine.pause()
-        _uiState.update { it.copy(isPlaying = false, activeVideoTrack = track, currentTrack = track) }
+        PlaybackController.stopNotification(getApplication())
+        _uiState.update { it.copy(isPlaying = false, activeVideoTrack = track) }
     }
     fun closeVideo() = _uiState.update { it.copy(activeVideoTrack = null) }
 
@@ -275,41 +316,81 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             openVideo(track)
             return
         }
+        val safeDur = track.durationMs.coerceAtLeast(1000L)
         _uiState.update {
             it.copy(
                 currentTrack = track,
                 isPlaying = true,
                 positionMs = 0L,
-                durationMs = track.durationMs.coerceAtLeast(1000L),
+                durationMs = safeDur,
                 topPage = if (openPlayer) TopPage.SONG else it.topPage,
                 bottomSection = if (openPlayer) BottomSection.DISCOVER else it.bottomSection,
                 queueExpanded = if (openPlayer) false else it.queueExpanded,
             )
         }
         audioEngine.loadAndPlay(track, startPlaying = true)
+        PlaybackController.syncAudioState(
+            context = getApplication(),
+            track = track,
+            isPlaying = true,
+            positionMs = 0L,
+            durationMs = safeDur,
+            speed = _uiState.value.speed,
+            startServiceIfActive = true,
+        )
     }
 
     fun togglePlayPause() {
         val s = _uiState.value
-        val track = s.currentTrack ?: tracks.value.firstOrNull()?.also { playTrack(it) } ?: return
+        val track = s.currentTrack?.takeIf { !it.isVideo }
+            ?: tracks.value.firstOrNull { !it.isVideo }?.also { playTrack(it) }
+            ?: return
         if (s.isPlaying) {
             audioEngine.pause()
             _uiState.update { it.copy(isPlaying = false) }
+            PlaybackController.syncAudioState(
+                context = getApplication(),
+                track = track,
+                isPlaying = false,
+                positionMs = audioEngine.currentPositionMs,
+                durationMs = s.durationMs,
+                speed = s.speed,
+                startServiceIfActive = true,
+            )
         } else {
             val resumed = audioEngine.play()
             if (!resumed) audioEngine.loadAndPlay(track, startPlaying = true)
             _uiState.update { it.copy(isPlaying = true) }
+            PlaybackController.syncAudioState(
+                context = getApplication(),
+                track = track,
+                isPlaying = true,
+                positionMs = audioEngine.currentPositionMs,
+                durationMs = s.durationMs,
+                speed = s.speed,
+                startServiceIfActive = true,
+            )
         }
     }
 
     fun seekTo(ms: Long) {
-        val clamped = ms.coerceIn(0L, _uiState.value.durationMs.coerceAtLeast(1000L))
+        val s = _uiState.value
+        val clamped = ms.coerceIn(0L, s.durationMs.coerceAtLeast(1000L))
         audioEngine.seekTo(clamped)
         _uiState.update { it.copy(positionMs = clamped) }
+        PlaybackController.syncAudioState(
+            context = getApplication(),
+            track = s.currentTrack,
+            isPlaying = s.isPlaying,
+            positionMs = clamped,
+            durationMs = s.durationMs,
+            speed = s.speed,
+            startServiceIfActive = s.isPlaying,
+        )
     }
 
     fun nextTrack() {
-        val list = tracks.value
+        val list = tracks.value.filter { !it.isVideo }
         if (list.isEmpty()) return
         val idx = list.indexOfFirst { it.id == _uiState.value.currentTrack?.id }
         val next = if (_uiState.value.shuffle && list.size > 1) {
@@ -326,7 +407,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             seekTo(0L)
             return
         }
-        val list = tracks.value
+        val list = tracks.value.filter { !it.isVideo }
         if (list.isEmpty()) return
         val idx = list.indexOfFirst { it.id == s.currentTrack?.id }.coerceAtLeast(0)
         playTrack(list[(idx - 1 + list.size) % list.size], openPlayer = false)
@@ -406,6 +487,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val clamped = v.coerceIn(0.5f, 2.0f)
         audioEngine.setSpeed(clamped)
         _uiState.update { it.copy(speed = clamped) }
+        refreshPlaybackNotification()
+    }
+
+    fun refreshPlaybackNotification() {
+        val s = _uiState.value
+        PlaybackController.syncAudioState(
+            context = getApplication(),
+            track = s.currentTrack,
+            isPlaying = s.isPlaying,
+            positionMs = audioEngine.currentPositionMs.coerceAtLeast(s.positionMs),
+            durationMs = s.durationMs,
+            speed = s.speed,
+            startServiceIfActive = s.isPlaying,
+        )
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -596,6 +691,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        PlaybackController.onTogglePlay = null
+        PlaybackController.onPrev = null
+        PlaybackController.onNext = null
+        PlaybackController.onSeek = null
+        PlaybackController.onStop = null
         audioEngine.release()
     }
 }
